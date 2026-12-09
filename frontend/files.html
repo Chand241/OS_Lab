@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — File Manager</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">SV</div>
+        <div><h1>ShareVault</h1><p class="subtitle">File Sharing</p></div>
+      </div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>File Manager &amp; SHA-256 Integrity</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge">Loading...</span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="card">
+          <div class="card-header">
+            <div class="form-row">
+              <label>Shared Folder
+                <select id="folder-select" onchange="onFolderChange()"></select>
+              </label>
+              <label>Current Path
+                <input type="text" id="subpath-input" placeholder="/" readonly />
+              </label>
+              <button class="btn-secondary btn-sm" onclick="goUp()">Up</button>
+              <button class="btn-secondary btn-sm" onclick="loadFiles()">Refresh</button>
+              <label>Search
+                <input type="text" id="search-input" placeholder="Search filename..." />
+              </label>
+              <button class="btn-secondary btn-sm" onclick="searchFiles()">Search</button>
+              <button class="btn-secondary btn-sm" onclick="document.getElementById('search-input').value='';loadFiles()">Clear</button>
+            </div>
+            <div id="my-quota-box" style="min-width:220px;"></div>
+          </div>
+
+          <div id="readonly-notice" class="info-banner readonly hidden" style="margin-bottom:14px;">
+            <span><strong>Read-Only Access:</strong> You have Viewer permissions in this folder. You can browse and download files.</span>
+          </div>
+
+          <div class="form-row" id="write-controls" style="margin-bottom: 14px;">
+            <input type="file" id="upload-input" />
+            <button class="btn-primary" id="upload-btn" onclick="uploadFile()">Upload (Stream + SHA-256)</button>
+            <input type="text" id="new-folder-name" placeholder="New folder name" />
+            <button class="btn-secondary" id="mkdir-btn" onclick="createSubfolder()">Create Folder</button>
+          </div>
+          <div id="upload-progress-wrap" class="hidden" style="margin-bottom: 12px;">
+            <div class="progress-bar"><div class="progress-fill" id="upload-progress-bar" style="width:0%"></div></div>
+            <small id="upload-progress-text" class="subtitle"></small>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Size</th><th>SHA-256 (Prefix)</th><th>Integrity</th><th>Shared With</th><th>Actions</th></tr></thead>
+              <tbody id="files-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    let currentFolderId = null;
+    let currentSubPath = "";
+    let currentPerms = {};
+
+    async function loadFolders() {
+      const folders = await SV.api("/api/folders");
+      const sel = document.getElementById("folder-select");
+      sel.innerHTML = folders.map(f => `<option value="${f.id}">${f.name}${f.is_private ? " (Private)" : ""}</option>`).join("");
+      if (folders.length > 0) {
+        currentFolderId = folders[0].id;
+        await loadFiles();
+      }
+    }
+
+    async function loadQuota() {
+      const ov = await SV.api("/api/storage/overview");
+      const q = ov.my_quota;
+      if (!q) return;
+      document.getElementById("my-quota-box").innerHTML = `
+        <div class="stat-label">My Quota: ${SV.formatBytes(q.used_bytes)} / ${SV.formatBytes(q.quota_bytes)} (${q.usage_percent}%)</div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${Math.min(100, q.usage_percent)}%"></div></div>
+      `;
+    }
+
+    async function onFolderChange() {
+      currentFolderId = document.getElementById("folder-select").value;
+      currentSubPath = "";
+      await loadFiles();
+    }
+
+    function goUp() {
+      if (!currentSubPath) return;
+      const parts = currentSubPath.split("/").filter(Boolean);
+      parts.pop();
+      currentSubPath = parts.join("/");
+      loadFiles();
+    }
+
+    async function loadFiles() {
+      document.getElementById("subpath-input").value = currentSubPath || "/";
+      const data = await SV.api(`/api/files?folder_id=${currentFolderId}&sub_path=${encodeURIComponent(currentSubPath)}`);
+      currentPerms = data.permissions || {};
+      document.getElementById("upload-btn").disabled = !currentPerms.can_upload;
+      document.getElementById("mkdir-btn").disabled = !currentPerms.can_create_folder;
+      const roNotice = document.getElementById("readonly-notice");
+      const writeCtrl = document.getElementById("write-controls");
+      if (!currentPerms.can_upload && !currentPerms.can_create_folder) {
+        roNotice.classList.remove("hidden");
+        writeCtrl.classList.add("hidden");
+      } else {
+        roNotice.classList.add("hidden");
+        writeCtrl.classList.remove("hidden");
+      }
+      renderFiles(data.files);
+    }
+
+    async function searchFiles() {
+      const q = document.getElementById("search-input").value.trim();
+      if (!q) return loadFiles();
+      const data = await SV.api(`/api/files?search=${encodeURIComponent(q)}`);
+      renderFiles(data.files);
+    }
+
+    function renderFiles(files) {
+      const tbody = document.getElementById("files-tbody");
+      if (!files.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">No files in this directory.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = files.map(f => {
+        const badgeCls = f.verification_status === "VERIFIED" ? "badge-ok" : (f.verification_status === "FAILED" ? "badge-err" : "");
+        const nameHtml = f.is_directory
+          ? `<a href="#" onclick="enterDir('${f.relative_path}');return false;" style="color:var(--accent);font-weight:600;">[DIR] ${f.filename}</a>`
+          : f.filename;
+        return `
+          <tr>
+            <td>${nameHtml}</td>
+            <td>${f.is_directory ? "-" : SV.formatBytes(f.size_bytes)}</td>
+            <td class="mono">${f.sha256_hash ? f.sha256_hash.slice(0, 16) + "…" : "-"}</td>
+            <td><span class="badge ${badgeCls}">${f.verification_status}</span></td>
+            <td>${(f.shared_with || []).join(", ") || "-"}</td>
+            <td class="form-row">
+              ${!f.is_directory ? `<a class="btn btn-secondary btn-sm" href="/api/files/download/${f.id}?inline=true" target="_blank">View / Read</a>` : ""}
+              ${!f.is_directory ? `<a class="btn btn-primary btn-sm" href="/api/files/download/${f.id}">Download</a>` : ""}
+              ${currentPerms.can_rename ? `<button class="btn-secondary btn-sm" onclick="renameFile(${f.id}, '${f.filename}')">Rename</button>` : ""}
+              ${currentPerms.can_share && !f.is_directory ? `<button class="btn-secondary btn-sm" onclick="shareFile(${f.id})">Share</button>` : ""}
+              ${currentPerms.can_delete ? `<button class="btn-danger btn-sm" onclick="deleteFile(${f.id}, '${f.filename}')">Delete</button>` : ""}
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function enterDir(relPath) {
+      currentSubPath = relPath;
+      loadFiles();
+    }
+
+    function uploadFile() {
+      const input = document.getElementById("upload-input");
+      if (!input.files.length) return SV.toast("Select a file first", true);
+      const file = input.files[0];
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("folder_id", currentFolderId);
+      fd.append("sub_path", currentSubPath);
+
+      const xhr = new XMLHttpRequest();
+      const wrap = document.getElementById("upload-progress-wrap");
+      const bar = document.getElementById("upload-progress-bar");
+      const txt = document.getElementById("upload-progress-text");
+      wrap.classList.remove("hidden");
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          bar.style.width = `${pct}%`;
+          txt.textContent = `Uploading ${file.name}: ${pct}% (${SV.formatBytes(e.loaded)} / ${SV.formatBytes(e.total)})`;
+        }
+      };
+      xhr.onload = async () => {
+        wrap.classList.add("hidden");
+        if (xhr.status >= 200 && xhr.status < 300) {
+          SV.toast("Uploaded & SHA-256 VERIFIED");
+          input.value = "";
+          await loadFiles();
+          await loadQuota();
+        } else {
+          let err = "Upload failed";
+          try { err = JSON.parse(xhr.responseText).detail || err; } catch {}
+          SV.toast(err, true);
+        }
+      };
+      xhr.open("POST", "/api/files/upload");
+      const csrf = SV.csrfToken || SV.getCookie("sharevault_csrf");
+      if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
+      xhr.send(fd);
+    }
+
+    async function createSubfolder() {
+      const name = document.getElementById("new-folder-name").value.trim();
+      if (!name) return;
+      try {
+        await SV.api("/api/files/folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder_id: Number(currentFolderId), parent_path: currentSubPath, name }),
+        });
+        document.getElementById("new-folder-name").value = "";
+        SV.toast("Folder created");
+        await loadFiles();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function renameFile(id, oldName) {
+      const newName = prompt("New name:", oldName);
+      if (!newName || newName === oldName) return;
+      try {
+        await SV.api(`/api/files/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ new_name: newName }),
+        });
+        SV.toast("Renamed");
+        await loadFiles();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function shareFile(id) {
+      const users = prompt("Comma-separated usernames to share with:");
+      if (users === null) return;
+      const list = users.split(",").map(s => s.trim()).filter(Boolean);
+      try {
+        await SV.api(`/api/files/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ shared_with: list }),
+        });
+        SV.toast("Sharing updated");
+        await loadFiles();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function deleteFile(id, name) {
+      if (!confirm(`Delete '${name}' permanently?`)) return;
+      try {
+        await SV.api(`/api/files/${id}`, { method: "DELETE" });
+        SV.toast("Deleted");
+        await loadFiles();
+        await loadQuota();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      if (!(await SV.initShell("files"))) return;
+      await loadFolders();
+      await loadQuota();
+    });
+  </script>
+</body>
+</html>

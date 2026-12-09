@@ -1,0 +1,24 @@
+[Unit]
+Description=ShareVault FastAPI Backend Service
+After=network-online.target smbd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sharevault
+Group=sharevault
+WorkingDirectory=/opt/sharevault/backend
+EnvironmentFile=/opt/sharevault/.env
+ExecStart=/opt/sharevault/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5
+
+# Privilege & filesystem hardening
+NoNewPrivileges=no
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/srv/sharevault /opt/sharevault/database /opt/sharevault/logs /opt/sharevault/backups
+
+[Install]
+WantedBy=multi-user.target

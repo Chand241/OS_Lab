@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — File Lock Manager</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-badge">SV</div><div><h1>ShareVault</h1><p class="subtitle">Synchronization</p></div></div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>Concurrent File Access &amp; Lock Manager (flock / Leases)</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge"></span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="info-banner">
+          <span><strong>How File Locking Works:</strong> Multiple users can hold <strong>READ</strong> locks simultaneously, while a <strong>WRITE</strong> lock is exclusive and blocks conflicting writes (<code>409 Conflict</code>) until released or expired.</span>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Acquire Lock / Atomic Write Demo</h3></div>
+          <div class="form-row">
+            <label>File <select id="lock-file-select"></select></label>
+            <label>Lock Type
+              <select id="lock-type-select">
+                <option value="WRITE">WRITE (Exclusive)</option>
+                <option value="READ">READ (Shared)</option>
+              </select>
+            </label>
+            <button class="btn-primary" onclick="acquireLock()">Acquire Lock</button>
+            <button class="btn-secondary" onclick="simulateConflict()">Simulate 2-User Write Conflict</button>
+          </div>
+          <div class="form-stack" style="margin-top:14px;">
+            <div class="form-row" style="justify-content:space-between;">
+              <span class="subtitle">Live Text Editor (for <code>.txt</code>, <code>.md</code>, <code>.json</code>, <code>.csv</code>, code files):</span>
+              <div class="form-row">
+                <button class="btn-secondary btn-sm" onclick="loadLiveContent()">Load File Content</button>
+                <button class="btn-primary btn-sm" onclick="atomicWrite()">Save Live Edit (Requires Active WRITE Lock)</button>
+              </div>
+            </div>
+            <textarea id="atomic-content" rows="6" class="mono" placeholder="Click 'Load File Content' to edit an existing text file, or type new content here..."></textarea>
+          </div>
+          <pre id="conflict-log" class="mono hidden" style="margin-top:12px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Active &amp; Recent File Locks</h3><button class="btn-secondary btn-sm" onclick="loadLocks()">Refresh</button></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Lock ID</th><th>File</th><th>Owner</th><th>Type</th><th>Status</th><th>Remaining TTL</th><th>Acquired</th><th>Expires</th><th>Action</th></tr></thead>
+              <tbody id="locks-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    let cachedFiles = [];
+    async function loadFilesList() {
+      const data = await SV.api("/api/files");
+      cachedFiles = (data.files || []).filter(f => !f.is_directory);
+      document.getElementById("lock-file-select").innerHTML = cachedFiles.map(f => `<option value="${f.id}">${f.filename}</option>`).join("");
+    }
+
+    async function loadLiveContent() {
+      const fid = Number(document.getElementById("lock-file-select").value);
+      const meta = cachedFiles.find(f => f.id === fid);
+      if (!meta) return SV.toast("Select a file first", true);
+      if (/\.(pdf|pptx|docx|xlsx|zip|png|jpg|jpeg|gif|exe|bin)$/i.test(meta.filename)) {
+        return SV.toast("Binary files (PDF/PPTX/Image) cannot be text-edited; download, edit, and re-upload instead.", true);
+      }
+      try {
+        const res = await fetch(`/api/files/download/${fid}?inline=true`, { credentials: "same-origin" });
+        if (!res.ok) throw new Error("Failed to load file content");
+        document.getElementById("atomic-content").value = await res.text();
+        SV.toast(`Loaded '${meta.filename}' for live editing`);
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    let cachedLocks = [];
+
+    function formatRemaining(expiresIso) {
+      const diff = Math.max(0, Math.floor((new Date(expiresIso).getTime() - Date.now()) / 1000));
+      return diff > 0 ? `${diff}s` : "Expiring...";
+    }
+
+    function renderLocks() {
+      document.getElementById("locks-tbody").innerHTML = cachedLocks.map(l => `
+        <tr>
+          <td>#${l.id}</td>
+          <td>${l.filename}</td>
+          <td>${l.owner_username}</td>
+          <td><span class="badge">${l.lock_type}</span></td>
+          <td><span class="badge ${l.is_active ? "badge-ok" : ""}">${l.is_active ? "ACTIVE" : (l.release_reason || "RELEASED")}</span></td>
+          <td class="mono">${l.is_active ? formatRemaining(l.expires_at) : "-"}</td>
+          <td class="mono">${new Date(l.acquired_at).toLocaleTimeString()}</td>
+          <td class="mono">${new Date(l.expires_at).toLocaleTimeString()}</td>
+          <td>${l.is_active ? `<button class="btn-danger btn-sm" onclick="releaseLock(${l.id})">Release</button>` : "-"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadLocks() {
+      cachedLocks = await SV.api("/api/locks?active_only=false");
+      renderLocks();
+    }
+
+    async function simulateConflict() {
+      const fid = document.getElementById("lock-file-select").value;
+      if (!fid) return SV.toast("Upload a file first", true);
+      const logEl = document.getElementById("conflict-log");
+      logEl.classList.remove("hidden");
+      const lines = [];
+      let createdLockId = null;
+
+      try {
+        lines.push("[1] Writer 1 requesting exclusive WRITE lock...");
+        const lk = await SV.api(`/api/locks/${fid}/acquire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lock_type: "WRITE", timeout_seconds: 60 }),
+        });
+        createdLockId = lk.id;
+        lines.push(`[OK] Writer 1 acquired Lock #${lk.id} (TTL: 60s).`);
+      } catch (e) {
+        lines.push(`[INFO] Existing lock detected: ${e.message}`);
+      }
+
+      try {
+        lines.push("[2] Writer 2 attempting simultaneous WRITE lock on same file...");
+        await SV.api(`/api/locks/${fid}/acquire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lock_type: "WRITE", timeout_seconds: 60 }),
+        });
+      } catch (e) {
+        lines.push(`[BLOCKED - 409 Conflict] ${e.message}`);
+      }
+
+      if (createdLockId) {
+        await SV.api(`/api/locks/${createdLockId}/release`, { method: "POST" });
+        lines.push(`[3] Writer 1 released Lock #${createdLockId}. File is now unlocked.`);
+      }
+
+      logEl.textContent = lines.join("\n");
+      await loadLocks();
+    }
+
+    async function acquireLock() {
+      const fid = document.getElementById("lock-file-select").value;
+      const lock_type = document.getElementById("lock-type-select").value;
+      if (!fid) return SV.toast("Upload a file first", true);
+      try {
+        await SV.api(`/api/locks/${fid}/acquire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lock_type, timeout_seconds: 300 }),
+        });
+        SV.toast(`${lock_type} lock acquired`);
+        loadLocks();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function atomicWrite() {
+      const fid = document.getElementById("lock-file-select").value;
+      const content = document.getElementById("atomic-content").value;
+      try {
+        const res = await SV.api(`/api/locks/${fid}/write`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+        SV.toast(`Atomic write OK (SHA-256: ${res.sha256_hash.slice(0, 12)}…)`);
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function releaseLock(id) {
+      try {
+        await SV.api(`/api/locks/${id}/release`, { method: "POST" });
+        SV.toast("Lock released");
+        loadLocks();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      if (!(await SV.initShell("locks"))) return;
+      await loadFilesList();
+      await loadLocks();
+      setInterval(() => {
+        if (cachedLocks.some(l => l.is_active)) renderLocks();
+      }, 1000);
+    });
+  </script>
+</body>
+</html>

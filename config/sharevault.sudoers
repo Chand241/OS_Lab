@@ -1,0 +1,9 @@
+# Narrowly scoped sudoers policy for the unprivileged `sharevault` service user.
+# Allows ONLY specific validated administrative helper scripts, never arbitrary shells.
+Defaults:sharevault !requiretty
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/create_linux_user.sh *
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/manage_permissions.sh *
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/manage_samba.sh *
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/storage_monitor.sh *
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/backup.sh *
+sharevault ALL=(root) NOPASSWD: /opt/sharevault/scripts/health_check.sh *

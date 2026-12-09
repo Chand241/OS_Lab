@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Transfer Manager</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-badge">SV</div><div><h1>ShareVault</h1><p class="subtitle">Transfer Scheduler</p></div></div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>Transfer Queue &amp; History</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge"></span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="card">
+          <div class="card-header">
+            <h3>Schedule Dashboard Transfer</h3>
+            <span class="subtitle">Note: Native SMB3 transfers via File Explorer/CIFS bypass this Python queue.</span>
+          </div>
+          <form id="queue-form" class="form-row">
+            <label>Folder <select id="q-folder"></select></label>
+            <label>Priority
+              <select id="q-priority">
+                <option value="1">1 - High</option>
+                <option value="2" selected>2 - Normal</option>
+                <option value="3">3 - Low</option>
+              </select>
+            </label>
+            <label>Schedule (optional) <input type="datetime-local" id="q-sched" /></label>
+            <label>File <input type="file" id="q-file" required /></label>
+            <button type="submit" class="btn-primary">Enqueue Upload</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Active &amp; Queued Jobs</h3><button class="btn-secondary btn-sm" onclick="loadTransfers()">Refresh</button></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>File</th><th>Priority</th><th>Status</th><th>Progress</th><th>Actions</th></tr></thead>
+              <tbody id="queue-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Completed Transfer History</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Time</th><th>User</th><th>File</th><th>Direction</th><th>Size</th><th>SHA-256</th><th>Integrity</th></tr></thead>
+              <tbody id="hist-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    async function loadTransfers() {
+      const data = await SV.api("/api/transfers");
+      document.getElementById("queue-tbody").innerHTML = data.queue.map(j => `
+        <tr>
+          <td>#${j.id}</td>
+          <td>${j.filename}</td>
+          <td>${j.priority === 1 ? "High" : j.priority === 2 ? "Normal" : "Low"}</td>
+          <td><span class="badge ${j.status === "COMPLETED" ? "badge-ok" : j.status === "FAILED" ? "badge-err" : ""}">${j.status}</span></td>
+          <td style="min-width:140px;">
+            <div class="progress-bar"><div class="progress-fill" style="width:${j.progress_percent}%"></div></div>
+            <small>${j.progress_percent}%</small>
+          </td>
+          <td class="form-row">
+            ${["PENDING", "RUNNING"].includes(j.status) ? `<button class="btn-secondary btn-sm" onclick="jobAction(${j.id}, 'pause')">Pause</button>` : ""}
+            ${["PAUSED", "FAILED"].includes(j.status) ? `<button class="btn-primary btn-sm" onclick="jobAction(${j.id}, 'resume')">Resume/Retry</button>` : ""}
+            ${!["COMPLETED", "CANCELLED"].includes(j.status) ? `<button class="btn-danger btn-sm" onclick="jobAction(${j.id}, 'cancel')">Cancel</button>` : ""}
+          </td>
+        </tr>
+      `).join("");
+
+      document.getElementById("hist-tbody").innerHTML = data.history.map(t => `
+        <tr>
+          <td class="mono">${new Date(t.created_at).toLocaleString()}</td>
+          <td>${t.username}</td>
+          <td>${t.filename}</td>
+          <td>${t.direction}</td>
+          <td>${SV.formatBytes(t.size_bytes)}</td>
+          <td class="mono">${t.sha256 ? t.sha256.slice(0, 16) + "…" : "-"}</td>
+          <td><span class="badge ${t.verification_status === "VERIFIED" ? "badge-ok" : "badge-err"}">${t.verification_status}</span></td>
+        </tr>
+      `).join("");
+    }
+
+    async function jobAction(id, action) {
+      try {
+        await SV.api(`/api/transfers/${id}/${action}`, { method: "POST" });
+        SV.toast(`Job #${id} ${action}d`);
+        loadTransfers();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      if (!(await SV.initShell("transfers"))) return;
+      const folders = await SV.api("/api/folders");
+      document.getElementById("q-folder").innerHTML = folders.map(f => `<option value="${f.id}">${f.name}</option>`).join("");
+      await loadTransfers();
+      setInterval(loadTransfers, 3000);
+
+      document.getElementById("queue-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData();
+        fd.append("direction", "upload");
+        fd.append("folder_id", document.getElementById("q-folder").value);
+        fd.append("priority", document.getElementById("q-priority").value);
+        const sched = document.getElementById("q-sched").value;
+        if (sched) fd.append("scheduled_at", new Date(sched).toISOString());
+        fd.append("file", document.getElementById("q-file").files[0]);
+        try {
+          await SV.api("/api/transfers", { method: "POST", body: fd });
+          SV.toast("Transfer scheduled");
+          e.target.reset();
+          loadTransfers();
+        } catch (err) { SV.toast(err.message, true); }
+      };
+    });
+  </script>
+</body>
+</html>

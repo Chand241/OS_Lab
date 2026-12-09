@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Storage &amp; Quotas</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-badge">SV</div><div><h1>ShareVault</h1><p class="subtitle">Storage &amp; Quotas</p></div></div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>Storage Monitoring &amp; User Quotas</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge"></span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="cards-grid">
+          <div class="card"><div class="stat-label">Disk Total</div><div class="stat-value" id="s-total">—</div></div>
+          <div class="card"><div class="stat-label">Disk Used</div><div class="stat-value" id="s-used">—</div></div>
+          <div class="card"><div class="stat-label">Disk Free</div><div class="stat-value" id="s-free">—</div></div>
+          <div class="card"><div class="stat-label">Shared Folder Size</div><div class="stat-value" id="s-shared">—</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>User Storage Quotas</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>User</th><th>Quota</th><th>Used</th><th>Remaining</th><th>Usage</th><th>Kernel Quota</th><th>Admin Action</th></tr></thead>
+              <tbody id="quotas-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Largest Files &amp; Cleanup Recommendations (Manual Approval Only)</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Filename</th><th>Path</th><th>Size</th></tr></thead>
+              <tbody id="largest-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    async function loadStorage() {
+      const [ov, quotas] = await Promise.all([SV.api("/api/storage/overview"), SV.api("/api/storage/quotas")]);
+      document.getElementById("s-total").textContent = SV.formatBytes(ov.disk.total_bytes);
+      document.getElementById("s-used").textContent = `${SV.formatBytes(ov.disk.used_bytes)} (${ov.disk.percent}%)`;
+      document.getElementById("s-free").textContent = SV.formatBytes(ov.disk.free_bytes);
+      document.getElementById("s-shared").textContent = SV.formatBytes(ov.shared_folder_bytes);
+
+      const isAdmin = SV.user.role === "admin";
+      document.getElementById("quotas-tbody").innerHTML = quotas.map(q => `
+        <tr>
+          <td><strong>${q.username}</strong></td>
+          <td>${SV.formatBytes(q.quota_bytes)}</td>
+          <td>${SV.formatBytes(q.used_bytes)}</td>
+          <td>${SV.formatBytes(q.remaining_bytes)}</td>
+          <td style="min-width:140px;">
+            <div class="progress-bar"><div class="progress-fill" style="width:${Math.min(100, q.usage_percent)}%;background:${q.warning ? "var(--warning)" : "var(--accent)"}"></div></div>
+            <small>${q.usage_percent}% ${q.warning ? "(Warning)" : ""}</small>
+          </td>
+          <td><span class="badge ${q.filesystem_enforced ? "badge-ok" : ""}">${q.filesystem_enforced ? "Linux usrquota" : "App Enforced"}</span></td>
+          <td>${isAdmin ? `<button class="btn-secondary btn-sm" onclick="editQuota(${q.user_id}, '${q.username}')">Set Quota</button>` : "-"}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("largest-tbody").innerHTML = ov.largest_files.map(f => `
+        <tr><td>${f.filename}</td><td class="mono">${f.relative_path}</td><td>${SV.formatBytes(f.size_bytes)}</td></tr>
+      `).join("") || `<tr><td colspan="3" style="color:var(--muted)">No files yet.</td></tr>`;
+    }
+
+    async function editQuota(userId, username) {
+      const gb = prompt(`Set new quota (GB) for ${username}:`, "5");
+      if (!gb || isNaN(Number(gb))) return;
+      try {
+        await SV.api(`/api/storage/quotas/${userId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quota_bytes: Math.round(Number(gb) * 1024 * 1024 * 1024) }),
+        });
+        SV.toast(`Quota updated for ${username}`);
+        loadStorage();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      if (!(await SV.initShell("storage"))) return;
+      await loadStorage();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Secure LAN File Sharing & OS Resource Management</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="auth-body">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-badge">SV</div>
+      <div>
+        <h1>ShareVault</h1>
+        <p class="subtitle">Cross-Platform LAN File Sharing &amp; OS Resource Management</p>
+      </div>
+    </div>
+
+    <div id="health-banner" class="status-pill">Checking backend health...</div>
+
+    <form id="login-form" class="form-stack">
+      <label>
+        <span>Username</span>
+        <input type="text" id="username" name="username" placeholder="admin" required autocomplete="username" />
+      </label>
+      <label>
+        <span>Password</span>
+        <input type="password" id="password" name="password" placeholder="••••••••" required autocomplete="current-password" />
+      </label>
+      <button type="submit" class="btn-primary">Sign In</button>
+    </form>
+
+    <div id="login-message" class="message-box hidden"></div>
+
+    <div class="smb-hint">
+      <strong>Native SMB3 Share:</strong>
+      <code>\\SERVER_IP\ShareVault</code> (Windows) &middot;
+      <code>mount -t cifs //SERVER_IP/ShareVault /mnt/sharevault</code> (Linux)
+    </div>
+  </div>
+  <script src="/js/app.js"></script>
+</body>
+</html>

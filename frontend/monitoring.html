@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Process &amp; Samba Monitor</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-badge">SV</div><div><h1>ShareVault</h1><p class="subtitle">OS Monitor</p></div></div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>Real-Time Linux Resource, Process &amp; Samba Monitor</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge"></span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="card">
+          <div class="card-header">
+            <h3>Samba SMB3 Service Health</h3>
+            <div class="form-row">
+              <span id="smb-status-badge" class="badge">Checking...</span>
+              <button class="btn-secondary btn-sm" onclick="sambaAction('restart')">Restart Samba</button>
+              <button class="btn-secondary btn-sm" onclick="sambaAction('start')">Start</button>
+              <button class="btn-danger btn-sm" onclick="sambaAction('stop')">Stop</button>
+            </div>
+          </div>
+          <pre id="smb-conns" class="mono" style="white-space:pre-wrap;color:var(--muted);"></pre>
+        </div>
+
+        <div class="cards-grid">
+          <div class="card"><div class="stat-label">Disk I/O (Read / Write)</div><div class="stat-value" id="io-disk">—</div><div class="stat-sub" id="io-disk-ops"></div></div>
+          <div class="card"><div class="stat-label">Network I/O (Sent / Recv)</div><div class="stat-value" id="io-net">—</div><div class="stat-sub" id="io-net-pkts"></div></div>
+          <div class="card"><div class="stat-label">OS Load Avg (1m / 5m / 15m)</div><div class="stat-value" id="io-load">—</div><div class="stat-sub">Linux /proc/loadavg</div></div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card"><div class="card-header"><h3>CPU Utilization History</h3></div><canvas id="cpuChart" height="140"></canvas></div>
+          <div class="card"><div class="card-header"><h3>RAM Utilization</h3></div><canvas id="ramChart" height="140"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Running OS Processes (Top 25 by CPU/RAM)</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>PID</th><th>Name</th><th>User</th><th>CPU %</th><th>MEM %</th><th>Status</th><th>Uptime</th><th>Action</th></tr></thead>
+              <tbody id="proc-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    let cpuChart = null, ramChart = null;
+
+    async function refreshMonitor() {
+      const [metrics, procs, svc] = await Promise.all([
+        SV.api("/api/system/metrics"),
+        SV.api("/api/system/processes?limit=25"),
+        SV.api("/api/system/services"),
+      ]);
+
+      const badge = document.getElementById("smb-status-badge");
+      badge.textContent = `smbd: ${svc.samba.status}`;
+      badge.className = `badge ${svc.samba.status === "active" ? "badge-ok" : "badge-warn"}`;
+      document.getElementById("smb-conns").textContent = svc.samba.connections_output || "No active SMB connections";
+
+      if (metrics.disk_io) {
+        document.getElementById("io-disk").textContent = `${SV.formatBytes(metrics.disk_io.read_bytes)} / ${SV.formatBytes(metrics.disk_io.write_bytes)}`;
+        document.getElementById("io-disk-ops").textContent = `Ops: ${metrics.disk_io.read_count} R / ${metrics.disk_io.write_count} W`;
+      }
+      if (metrics.network_io) {
+        document.getElementById("io-net").textContent = `${SV.formatBytes(metrics.network_io.bytes_sent)} / ${SV.formatBytes(metrics.network_io.bytes_recv)}`;
+        document.getElementById("io-net-pkts").textContent = `Packets: ${metrics.network_io.packets_sent} TX / ${metrics.network_io.packets_recv} RX`;
+      }
+      if (metrics.cpu && metrics.cpu.load_average) {
+        document.getElementById("io-load").textContent = metrics.cpu.load_average.join(" / ");
+      }
+
+      const hist = metrics.cpu.history;
+      const labels = hist.map((_, i) => i + 1);
+      if (!cpuChart) {
+        cpuChart = new Chart(document.getElementById("cpuChart"), {
+          type: "line",
+          data: { labels, datasets: [{ label: "CPU %", data: hist.map(h => h.cpu), borderColor: "#3b82f6", tension: 0.3 }] },
+          options: { scales: { y: { min: 0, max: 100 } } },
+        });
+        ramChart = new Chart(document.getElementById("ramChart"), {
+          type: "doughnut",
+          data: {
+            labels: ["Used (GB)", "Available (GB)"],
+            datasets: [{ data: [+(metrics.memory.used_bytes/1e9).toFixed(2), +(metrics.memory.available_bytes/1e9).toFixed(2)], backgroundColor: ["#10b981", "#334155"] }],
+          },
+        });
+      } else {
+        cpuChart.data.labels = labels;
+        cpuChart.data.datasets[0].data = hist.map(h => h.cpu);
+        cpuChart.update();
+      }
+
+      document.getElementById("proc-tbody").innerHTML = procs.processes.map(p => `
+        <tr>
+          <td class="mono">${p.pid}</td>
+          <td>${p.name}</td>
+          <td>${p.username || "-"}</td>
+          <td>${p.cpu_percent}%</td>
+          <td>${p.memory_percent}%</td>
+          <td><span class="badge">${p.status}</span></td>
+          <td>${p.running_seconds}s</td>
+          <td><button class="btn-danger btn-sm" onclick="killPid(${p.pid}, '${p.name}')">Terminate</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function killPid(pid, name) {
+      if (!confirm(`Send SIGTERM to PID ${pid} (${name})?`)) return;
+      try {
+        const r = await SV.api(`/api/system/processes/${pid}/terminate`, { method: "POST" });
+        SV.toast(r.message);
+        refreshMonitor();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function sambaAction(act) {
+      try {
+        const r = await SV.api(`/api/system/services/samba/${act}`, { method: "POST" });
+        SV.toast(r.message || r.stdout || `Samba ${act} executed`);
+        refreshMonitor();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      if (!(await SV.initShell("monitoring"))) return;
+      await refreshMonitor();
+      setInterval(refreshMonitor, 3500);
+    });
+  </script>
+</body>
+</html>

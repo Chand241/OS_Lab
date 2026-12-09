@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Users &amp; Permissions</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-badge">SV</div><div><h1>ShareVault</h1><p class="subtitle">Access Control</p></div></div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>Users, Groups &amp; Granular Permissions</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge"></span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="card">
+          <div class="card-header"><h3>Create User (Web + Linux + Samba)</h3></div>
+          <form id="create-user-form" class="form-row">
+            <label>Username <input type="text" id="u-name" required placeholder="alice" /></label>
+            <label>Password <input type="password" id="u-pass" required minlength="6" /></label>
+            <label>Email <input type="email" id="u-email" placeholder="alice@lan.local" /></label>
+            <label>Role
+              <select id="u-role">
+                <option value="editor">editor</option>
+                <option value="viewer">viewer</option>
+                <option value="admin">admin</option>
+              </select>
+            </label>
+            <label>Quota (GB) <input type="number" id="u-quota" value="2" min="0.1" step="0.5" /></label>
+            <button type="submit" class="btn-primary">Create User</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Registered Users</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>Username</th><th>Role</th><th>Status</th><th>Quota</th><th>Used</th><th>Actions</th></tr></thead>
+              <tbody id="users-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Shared Folder Permissions</h3></div>
+          <form id="perm-form" class="form-row">
+            <label>Folder <select id="p-folder"></select></label>
+            <label>User <select id="p-user"></select></label>
+            <label><input type="checkbox" id="p-read" checked /> Read</label>
+            <label><input type="checkbox" id="p-write" /> Write</label>
+            <label><input type="checkbox" id="p-upload" /> Upload</label>
+            <label><input type="checkbox" id="p-download" checked /> Download</label>
+            <label><input type="checkbox" id="p-mkdir" /> Create Folder</label>
+            <label><input type="checkbox" id="p-rename" /> Rename</label>
+            <label><input type="checkbox" id="p-delete" /> Delete</label>
+            <label><input type="checkbox" id="p-share" /> Share</label>
+            <button type="submit" class="btn-primary">Apply Permission</button>
+          </form>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    async function loadData() {
+      const [users, folders] = await Promise.all([SV.api("/api/users"), SV.api("/api/folders")]);
+      document.getElementById("users-tbody").innerHTML = users.map(u => `
+        <tr>
+          <td>${u.id}</td>
+          <td><strong>${u.username}</strong></td>
+          <td><span class="badge">${u.role}</span></td>
+          <td><span class="badge ${u.is_active ? "badge-ok" : "badge-err"}">${u.is_active ? "Active" : "Disabled"}</span></td>
+          <td>${SV.formatBytes(u.quota_bytes)}</td>
+          <td>${SV.formatBytes(u.used_bytes)}</td>
+          <td class="form-row">
+            <button class="btn-secondary btn-sm" onclick="toggleUser(${u.id}, ${!u.is_active})">${u.is_active ? "Disable" : "Enable"}</button>
+            <button class="btn-danger btn-sm" onclick="deleteUser(${u.id}, '${u.username}')">Delete</button>
+          </td>
+        </tr>
+      `).join("");
+
+      document.getElementById("p-folder").innerHTML = folders.map(f => `<option value="${f.id}">${f.name}</option>`).join("");
+      document.getElementById("p-user").innerHTML = users.map(u => `<option value="${u.id}">${u.username} (${u.role})</option>`).join("");
+    }
+
+    async function toggleUser(id, active) {
+      try {
+        await SV.api(`/api/users/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: active }),
+        });
+        SV.toast("User status updated");
+        loadData();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    async function deleteUser(id, name) {
+      if (!confirm(`Delete user '${name}'?`)) return;
+      try {
+        await SV.api(`/api/users/${id}`, { method: "DELETE" });
+        SV.toast("User deleted");
+        loadData();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      const u = await SV.initShell("users");
+      if (!u) return;
+      await loadData();
+
+      document.getElementById("create-user-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await SV.api("/api/users", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: document.getElementById("u-name").value.trim(),
+              password: document.getElementById("u-pass").value,
+              email: document.getElementById("u-email").value.trim() || null,
+              role: document.getElementById("u-role").value,
+              quota_gb: Number(document.getElementById("u-quota").value),
+            }),
+          });
+          SV.toast("User created");
+          e.target.reset();
+          loadData();
+        } catch (err) { SV.toast(err.message, true); }
+      };
+
+      document.getElementById("perm-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fid = document.getElementById("p-folder").value;
+        try {
+          await SV.api(`/api/folders/${fid}/permissions`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              user_id: Number(document.getElementById("p-user").value),
+              can_read: document.getElementById("p-read").checked,
+              can_write: document.getElementById("p-write").checked,
+              can_upload: document.getElementById("p-upload").checked,
+              can_download: document.getElementById("p-download").checked,
+              can_create_folder: document.getElementById("p-mkdir").checked,
+              can_rename: document.getElementById("p-rename").checked,
+              can_delete: document.getElementById("p-delete").checked,
+              can_share: document.getElementById("p-share").checked,
+            }),
+          });
+          SV.toast("Permissions updated");
+        } catch (err) { SV.toast(err.message, true); }
+      };
+    });
+  </script>
+</body>
+</html>

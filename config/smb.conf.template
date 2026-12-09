@@ -1,0 +1,48 @@
+[global]
+   workgroup = WORKGROUP
+   server string = ShareVault Secure LAN Server
+   netbios name = SHAREVAULT
+   security = user
+   map to guest = Never
+   guest account = nobody
+   restrict anonymous = 2
+
+   # Enforce SMB3 minimum protocol
+   server min protocol = SMB3
+   client min protocol = SMB3
+   smb encrypt = desired
+
+   # Native SMB locking & concurrency safety
+   locking = yes
+   strict locking = yes
+   posix locking = yes
+   oplocks = yes
+   level2 oplocks = yes
+
+   # Logging
+   log file = /var/log/samba/log.%m
+   max log size = 5000
+   logging = file
+
+   # Reject dangerous/hidden system artifacts
+   veto files = /*.tmp/.DS_Store/Thumbs.db/
+
+[ShareVault]
+   comment = ShareVault Primary LAN Share
+   path = /srv/sharevault/Public
+   browseable = yes
+   writable = yes
+   read only = no
+   guest ok = no
+   valid users = @sharevault-admins @sharevault-editors @sharevault-viewers
+   read list = @sharevault-viewers
+   write list = @sharevault-admins @sharevault-editors
+   create mask = 0660
+   directory mask = 0770
+   force group = sharevault-editors
+   vfs objects = full_audit
+   full_audit:prefix = %u|%I|%S
+   full_audit:success = open opendir mkdir rmdir unlink rename
+   full_audit:failure = open mkdir rmdir unlink rename
+   full_audit:facility = LOCAL7
+   full_audit:priority = NOTICE

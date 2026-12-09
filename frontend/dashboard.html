@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareVault — Dashboard</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">SV</div>
+        <div><h1>ShareVault</h1><p class="subtitle">LAN File &amp; OS Platform</p></div>
+      </div>
+      <nav id="sidebar-nav" class="nav-links"></nav>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <strong>System Overview</strong>
+        <div class="topbar-right">
+          <span id="user-badge" class="badge">Loading...</span>
+          <button id="theme-toggle" class="btn-secondary btn-sm">Theme</button>
+          <button id="logout-btn" class="btn-secondary btn-sm">Logout</button>
+        </div>
+      </header>
+      <main class="content">
+        <div class="info-banner" id="role-welcome-banner">
+          <div>
+            <strong id="welcome-title">Welcome to ShareVault</strong>
+            <div class="subtitle" id="welcome-desc">Loading your workspace permissions...</div>
+          </div>
+          <div class="form-row">
+            <a href="/files.html" class="btn btn-primary btn-sm">Open File Manager</a>
+            <a href="/locks.html" class="btn btn-secondary btn-sm">File Locks</a>
+          </div>
+        </div>
+
+        <div class="cards-grid" id="overview-cards">
+          <div class="card"><div class="stat-label">Total / Active Users</div><div class="stat-value" id="c-users">—</div></div>
+          <div class="card"><div class="stat-label">Shared Files</div><div class="stat-value" id="c-files">—</div></div>
+          <div class="card"><div class="stat-label">Total / Used Storage</div><div class="stat-value" id="c-storage">—</div><div class="stat-sub" id="c-storage-sub"></div></div>
+          <div class="card"><div class="stat-label">Active Transfers</div><div class="stat-value" id="c-transfers">—</div></div>
+          <div class="card"><div class="stat-label">Samba SMB3 Status</div><div class="stat-value" id="c-samba">—</div></div>
+          <div class="card"><div class="stat-label">Server Health</div><div class="stat-value" id="c-health">—</div></div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card">
+            <div class="card-header"><h3>CPU &amp; RAM Utilization</h3></div>
+            <canvas id="sysChart" height="150"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Disk Storage Distribution</h3></div>
+            <canvas id="diskChart" height="150"></canvas>
+          </div>
+        </div>
+
+        <div class="card" id="admin-actions-card">
+          <div class="card-header">
+            <h3 id="logs-heading">Administration &amp; Security Audit Logs</h3>
+            <div class="form-row">
+              <input type="text" id="log-filter-action" placeholder="Filter action (e.g. LOGIN)" />
+              <button class="btn-secondary btn-sm" onclick="loadLogs()">Filter Logs</button>
+              <button class="btn-primary btn-sm" id="backup-btn" onclick="triggerBackup()">Run DB &amp; Config Backup</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Resource</th><th>Status</th><th>IP</th><th>Details</th></tr></thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    let sysChart = null, diskChart = null;
+
+    async function loadOverview() {
+      const [metrics, storage, transfers, services] = await Promise.all([
+        SV.api("/api/system/metrics"),
+        SV.api("/api/storage/overview"),
+        SV.api("/api/transfers"),
+        SV.api("/api/system/services"),
+      ]);
+
+      document.getElementById("c-files").textContent = storage.total_files_count;
+      document.getElementById("c-storage").textContent = `${SV.formatBytes(storage.disk.total_bytes)} / ${SV.formatBytes(storage.disk.used_bytes)}`;
+      document.getElementById("c-storage-sub").textContent = `${storage.disk.percent}% used • Shared: ${SV.formatBytes(storage.shared_folder_bytes)}`;
+      const activeT = transfers.queue.filter(j => ["PENDING", "RUNNING"].includes(j.status)).length;
+      document.getElementById("c-transfers").textContent = activeT;
+      document.getElementById("c-samba").textContent = services.samba.status;
+      document.getElementById("c-health").textContent = `CPU ${metrics.cpu.overall_percent}% • RAM ${metrics.memory.percent}%`;
+
+      if (SV.user.role === "admin") {
+        const users = await SV.api("/api/users");
+        const activeU = users.filter(u => u.is_active).length;
+        document.getElementById("c-users").textContent = `${users.length} / ${activeU}`;
+      } else {
+        document.getElementById("c-users").textContent = SV.user.username;
+        document.getElementById("backup-btn").classList.add("hidden");
+      }
+
+      const hist = metrics.cpu.history;
+      const labels = hist.map((_, i) => `-${(hist.length - i) * 3}s`);
+      if (!sysChart) {
+        sysChart = new Chart(document.getElementById("sysChart"), {
+          type: "line",
+          data: {
+            labels,
+            datasets: [
+              { label: "CPU %", data: hist.map(h => h.cpu), borderColor: "#3b82f6", tension: 0.3 },
+              { label: "RAM %", data: hist.map(h => h.ram), borderColor: "#10b981", tension: 0.3 },
+            ],
+          },
+          options: { scales: { y: { min: 0, max: 100 } } },
+        });
+      } else {
+        sysChart.data.labels = labels;
+        sysChart.data.datasets[0].data = hist.map(h => h.cpu);
+        sysChart.data.datasets[1].data = hist.map(h => h.ram);
+        sysChart.update();
+      }
+
+      if (!diskChart) {
+        diskChart = new Chart(document.getElementById("diskChart"), {
+          type: "doughnut",
+          data: {
+            labels: ["Used (GB)", "Free (GB)"],
+            datasets: [{
+              data: [
+                +(storage.disk.used_bytes / 1e9).toFixed(2),
+                +(storage.disk.free_bytes / 1e9).toFixed(2),
+              ],
+              backgroundColor: ["#f87171", "#fde68a"],
+              borderWidth: 0,
+            }],
+          },
+        });
+      }
+    }
+
+    async function loadLogs() {
+      const action = document.getElementById("log-filter-action").value.trim();
+      const qs = action ? `?action=${encodeURIComponent(action)}&limit=30` : "?limit=30";
+      const logs = await SV.api(`/api/audit-logs${qs}`);
+      document.getElementById("audit-tbody").innerHTML = logs.map(l => `
+        <tr>
+          <td class="mono">${new Date(l.created_at).toLocaleString()}</td>
+          <td>${l.username}</td>
+          <td><span class="badge">${l.action}</span></td>
+          <td class="mono">${l.resource || "-"}</td>
+          <td><span class="badge ${l.status === "SUCCESS" ? "badge-ok" : "badge-err"}">${l.status}</span></td>
+          <td class="mono">${l.client_ip || "-"}</td>
+          <td>${l.details || ""}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function triggerBackup() {
+      try {
+        const res = await SV.api("/api/system/backup", { method: "POST" });
+        SV.toast(res.stdout || res.message || "Backup executed");
+        loadLogs();
+      } catch (e) { SV.toast(e.message, true); }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      const me = await SV.initShell("dashboard");
+      if (!me) return;
+      const roleDesc = {
+        admin: "Administrator — Full access to users, permissions, quotas, system monitoring, Samba control, and security audit logs.",
+        editor: "Editor — Browse authorized folders, upload/download files, create folders, rename, share, and manage file locks.",
+        viewer: "Viewer — Browse authorized folders, download permitted files, and track your personal transfer history & quota.",
+      };
+      document.getElementById("welcome-title").textContent = `Welcome, ${me.username} (${me.role.toUpperCase()})`;
+      document.getElementById("welcome-desc").textContent = roleDesc[me.role] || "";
+      if (me.role !== "admin") {
+        document.getElementById("logs-heading").textContent = "My Activity Logs";
+      }
+      await loadOverview();
+      await loadLogs();
+      setInterval(loadOverview, 4000);
+    });
+  </script>
+</body>
+</html>
